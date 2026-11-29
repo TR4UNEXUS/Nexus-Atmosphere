@@ -1,3 +1,4 @@
+#include <stratosphere/usb/usb_package_blocks.hpp>
 #include <vapours/nexus_version.h>
 #include <stratosphere/ncm/ncm_usb_map_write_lease.hpp>
 #include "sd_io_hooks.hpp"
@@ -22,6 +23,7 @@
 #include "../../../../libraries/libstratosphere/source/fssystem/fssystem_patch_witness.hpp"
 #include <stratosphere/usb/usb_runtime_diagnostics.hpp>
 #include <stratosphere/usb/usb_io_diagnostics.hpp>
+#include <stratosphere/usb/usb_sleep_diagnostics.hpp>
 #include <stratosphere/usb/usb_pause_diagnostics.hpp>
 #include <stratosphere/usb/usb_completion_diagnostics.hpp>
 #include <stratosphere/usb/usb_write_cache_diagnostics.hpp>
@@ -81,6 +83,9 @@ namespace ams::mitm::usb_storage {
     namespace {
 
         constexpr const char *SettingName = "enable_usb_storage";
+        // Byte 3 of ams:usb command 0. Bit 0 enables 4 MiB requests; the
+        // package reader defines the bits for raw and block-compressed files.
+        constexpr u8 UsbStatusCapabilities = 1 | ams::usb::package_ref::Capability | ams::usb::package_blocks::BlockCapability | ams::usb::package_ref::SolidIndexCapability;
         constexpr const char *ContentSettingName = "enable_usb_content";
         constexpr const char *ContentNativePathSettingName = "enable_usb_content_native_path";
         constexpr const char *ContentForcePathSettingName = "enable_usb_content_force_path";
@@ -104,10 +109,12 @@ namespace ams::mitm::usb_storage {
     constexpr const char *BuildId = NEXUS_FIRMWARE_BUILD_ID;
         int FormatUsbMetadataOptimizationStatus(char *out, size_t capacity) {
             return util::SNPrintf(out, capacity,
+                "usb_package_status_flags=0x%02X\n"
                 "io_metadata_cache=SD9\nio_metadata_cache_slots=64\n"
                 "io_metadata_cache_hits=%llu\nio_metadata_cache_misses=%llu\n"
                 "io_metadata_cache_invalidations=%llu\nio_metadata_stat_calls=%llu\n"
                 "io_virtual_sd_append_writes=%llu\n",
+                static_cast<unsigned>(UsbStatusCapabilities),
                 static_cast<unsigned long long>(usb::io_diagnostics::metadata_cache_hits.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(usb::io_diagnostics::metadata_cache_misses.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(usb::io_diagnostics::metadata_cache_invalidations.load(std::memory_order_relaxed)),
@@ -4764,9 +4771,7 @@ namespace ams::mitm::usb_storage {
         const auto result = g_filesystem_service.GetStatus(std::addressof(status));
 
         HomebrewServiceStatus service_status{};
-        /* Status byte 3, bit 0: commands 7/14 accept up to 4 MiB.
-         * Old clients ignore this formerly-reserved byte and remain valid. */
-        service_status.reserved = 1;
+        service_status.reserved = UsbStatusCapabilities;
         service_status.mounted = R_SUCCEEDED(result) && status.mounted;
         service_status.ready = R_SUCCEEDED(result) && status.ready;
         service_status.state = static_cast<u8>(storage_status.state);
@@ -4939,6 +4944,19 @@ namespace ams::mitm::usb_storage {
         ams::usb::volume::FileInfo info{};
         R_TRY(g_storage_service.GetFileInfoAtGeneration(content_path, std::addressof(info), request.media_generation));
         out.SetValue(info);
+        R_SUCCEED();
+    }
+
+    Result HomebrewService::ReadPackagePreview(sf::Out<u64> out_read, const sf::OutBuffer &out,
+                                               const sf::InBuffer &descriptor, ams::usb::content::IoRequest request) {
+        R_UNLESS(descriptor.GetPointer() && descriptor.GetSize() == sizeof(ams::usb::package_ref::Descriptor), usb::ResultInvalidParameter());
+        R_TRY(EnsureUsbStarted());
+        // Copy from client memory before validating. Other client threads may mutate it.
+        ams::usb::package_ref::Descriptor local;
+        std::memcpy(&local,descriptor.GetPointer(),sizeof(local));
+        size_t got{};
+        R_TRY(g_storage_service.PreviewPackageAtGeneration(local,request.offset,out.GetPointer(),out.GetSize(),&got,request.media_generation));
+        out_read.SetValue(got);
         R_SUCCEED();
     }
 
@@ -5187,6 +5205,19 @@ namespace ams::mitm::usb_storage {
             if(count<=0 || static_cast<size_t>(count)>=out.GetSize()-used)return false;
             used+=count;return true;
         };
+        const auto sync=usb::sleep_diagnostics::LastSyncFailure();
+        if(sync.when) {
+            R_UNLESS(append("usb_sleep_sync_failure_ns",sync.when) &&
+                append("usb_sleep_sync_failure_result",sync.result) &&
+                append("usb_sleep_sync_failure_transport",sync.transport) &&
+                append("usb_sleep_sync_failure_context",sync.context) &&
+                append("usb_sleep_sync_failure_elapsed_ns",sync.elapsed) &&
+                append("usb_sleep_sync_failure_remaining_ns",sync.remaining) &&
+                append("usb_sleep_sync_failure_sense_status",static_cast<u32>(sync.sense)) &&
+                append("usb_sleep_sync_failure_sense_key",sync.key) &&
+                append("usb_sleep_sync_failure_asc",sync.asc) &&
+                append("usb_sleep_sync_failure_ascq",sync.ascq),usb::ResultInvalidParameter());
+        }
         R_UNLESS(append("usb_completion_current",captured),usb::ResultInvalidParameter());
         if(captured){
             R_UNLESS(append("usb_completion_commands",completion.command_count) &&

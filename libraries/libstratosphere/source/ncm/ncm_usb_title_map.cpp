@@ -519,6 +519,8 @@ Result RefreshUsbProgramIdCache(u64 media_generation) {
 Result CreateUsbRoutingBackup() {
     std::scoped_lock lk(g_title_map_mutex);
     u32 stage=13;
+    u32 index=0xffffffff;
+    UsbMapFailure detail{};
     const auto run=[&]() -> Result {
     ScratchScope scratch_scope;
     R_TRY(CheckNoPendingRepair());
@@ -527,11 +529,18 @@ Result CreateUsbRoutingBackup() {
     R_TRY(lease.Open(TitleMapMountName));
     stage=15;
     u32 titles{}, contents{};
-    R_UNLESS(ReadTitleMap(g_title_map_scratch, &titles) && ReadTitleContentMap(g_title_content_map_scratch, &contents),
-             ncm::ResultInvalidOperation());
+    index=0; detail.reason=UsbMapIssue::TitleMap;
+    R_UNLESS(ReadTitleMap(g_title_map_scratch, &titles), ncm::ResultInvalidOperation());
+    index=1; detail.reason=UsbMapIssue::TitleContentMap;
+    R_UNLESS(ReadTitleContentMap(g_title_content_map_scratch, &contents), ncm::ResultInvalidOperation());
+    index=2; detail.reason=UsbMapIssue::Locations;
     R_TRY(LoadContentLocations());
     R_TRY(g_locations->Load(true));
-    R_UNLESS(titles==contents,ncm::ResultInvalidOperation());
+    if (titles!=contents) {
+        index=1; detail.reason=UsbMapIssue::CountMismatch;
+        detail.expected_count=titles; detail.actual_count=contents;
+        R_THROW(ncm::ResultInvalidOperation());
+    }
     // A partial multi-file publication must never displace the last valid
     // archive. Validate complete base-title routes before snapshotting.
     for (u32 i = 0; i < titles; ++i) {
@@ -540,21 +549,32 @@ Result CreateUsbRoutingBackup() {
         for (u32 j = 0; j < contents; ++j)
             if (g_title_content_map_scratch[j].program_id == title) {
                 const auto &entry = g_title_content_map_scratch[j];
-                R_UNLESS(entry.meta_content_id != InvalidContentId && entry.control_content_id != InvalidContentId &&
-                             entry.program_content_id != InvalidContentId,
-                         ncm::ResultInvalidOperation());
-                for (const auto &id : {entry.meta_content_id, entry.control_content_id, entry.program_content_id})
-                    R_UNLESS(g_locations->Has(id), ncm::ResultInvalidOperation());
+                const ContentId ids[]{entry.meta_content_id, entry.control_content_id, entry.program_content_id};
+                constexpr UsbMapIssue empty[]{UsbMapIssue::EmptyMetaId, UsbMapIssue::EmptyControlId, UsbMapIssue::EmptyProgramId};
+                constexpr UsbMapIssue absent[]{UsbMapIssue::MissingMetaLocation, UsbMapIssue::MissingControlLocation, UsbMapIssue::MissingProgramLocation};
+                for (unsigned k=0; k<3; ++k) {
+                    if (ids[k]==InvalidContentId) {
+                        index=1; detail={empty[k],j,title};
+                        R_THROW(ncm::ResultInvalidOperation());
+                    }
+                    if (!g_locations->Has(ids[k])) {
+                        index=2; detail={absent[k],j,title};
+                        R_THROW(ncm::ResultInvalidOperation());
+                    }
+                }
                 matched = true;
                 break;
             }
-        R_UNLESS(matched, ncm::ResultInvalidOperation());
+        if (!matched) {
+            index=1; detail={UsbMapIssue::MissingTitleRoute,i,title};
+            R_THROW(ncm::ResultInvalidOperation());
+        }
     }
     stage=0;
     R_RETURN(CheckpointUsbRoutingBackup());
     };
     const auto result=run();
-    if(stage && R_FAILED(result))RecordUsbRoutingBackupPreflightFailure(stage,result);
+    if(stage && R_FAILED(result))RecordUsbRoutingBackupPreflightFailure(stage,result,index,detail);
     R_RETURN(result);
 }
 

@@ -14,6 +14,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include <stratosphere.hpp>
+#include <vapours/nexus_version.h>
 #include "creport_crash_report.hpp"
 #include "creport_utils.hpp"
 
@@ -372,6 +373,7 @@ namespace ams::creport {
 
     void CrashReport::SaveToFile(ScopedFile &file) {
         file.WriteFormat("Atmosphère Crash Report (v1.7):\n");
+        file.WriteFormat("Nexus HATS: NX%u\n", static_cast<unsigned>(NEXUS_PACK_SEQUENCE));
 
         file.WriteFormat("Result:                          0x%X (2%03d-%04d)\n\n", m_result.GetValue(), m_result.GetModule(), m_result.GetDescription());
 

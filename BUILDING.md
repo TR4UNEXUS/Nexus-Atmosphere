@@ -1,4 +1,4 @@
-# Building Nexus Atmosphere NX1
+# Building Nexus Atmosphere NX2
 
 Use Linux or WSL, Git, Python 3, GNU Make and the devkitPro Switch/ARM toolchains: devkitA64, devkitARM, libnx, deko3d and Switch build tools including uam. The release build used GCC 15.2.0 for both ARM toolchains. Keep SDK headers and libraries from a matching installation; do not reuse objects from another revision.
 
@@ -27,16 +27,14 @@ Verify the output filename from the build before packaging. A normal Atmosphere 
 
 Both packs use the same core and Nexus Loader. HOC is no longer compiled into the Nexus Loader. The HOC pack adds the unchanged upstream [HOC 2.6.1 release](https://github.com/Horizon-OC/Horizon-OC/releases/tag/2.6.1), with its supporting files. The referenced `dist.zip` SHA-256 is `cd943d0c8f7c8454c1fa85b87a55f6ca3b7a7c78084f37183929bc76c13455a4`.
 
-The three NX1 packs load these files through their CFW (emuMMC) and CFW (sysMMC) entries:
+The three NX2 packs load these files through their CFW (emuMMC) and CFW (sysMMC) entries:
 
 ```ini
 pkg3=atmosphere/package3
-pkg3kip1skip=ams_mitm
 kip1=atmosphere/kips/nexus-loader.kip
-kip1=bootloader/nexus-eject/ams-mitm.kip
 ```
 
-The replacement service comes from `stratosphere/ams_mitm/out/nintendo_nx_arm64_armv8a/release/ams_mitm.kip`. Both HOC editions keep their existing HOC and exosphere entries. The stock entry uses its original configuration.
+The active USB service is embedded in package3. The matching compatibility copy comes from `stratosphere/ams_mitm/out/nintendo_nx_arm64_armv8a/release/ams_mitm.kip`. Both HOC editions keep their existing HOC and exosphere entries. The stock entry uses its original configuration.
 
 For HOC, also include its supplied files and add:
 
@@ -89,7 +87,7 @@ The new tests exercise production service methods with instrumented backends, in
 
 ## Regression checks and themed appearance
 
-The standard source retains the original Atmosphere splash. For the Nexus-themed appearance, copy the files under `variants/nexus-themed/` over the source root before building. The themed boot module decodes its embedded Nexus JPEG into the display framebuffer with TJpgDec. Keep Hekate’s CFW launch splash setting as supplied in the themed pack. HOC remains a separate external component.
+The standard source retains the original Atmosphere splash. For the Nexus-themed appearance, copy the files under `variants/nexus-themed/` over the source root before building. The themed build uses the standard boot sequence and boot-reason check. Its purple logo occupies the standard artwork slot. Keep Hekate’s CFW launch splash setting as supplied in the themed pack. HOC remains a separate external component.
 
 ```sh
 python3 tests/nexus-integration/run_homebrew_override_tests.py
@@ -103,6 +101,6 @@ The archive tests use OpenSSL's host SHA-256 implementation (`libssl-dev` on Deb
 
 The published tree preserves upstream notices and public build wrappers. Branding resource renames are documented in the existing guide; the firmware binaries were built from the pinned release workspace, not claimed to be byte-identical to a build using this repository's own Git revision.
 
-## NX1 identity
+## NX2 identity
 
 Run `python3 tools/nexus_pack_identity.py --header --check` from the repository root to verify that the compiled identity matches nexus-release.json. The standard and themed editions use this same header.

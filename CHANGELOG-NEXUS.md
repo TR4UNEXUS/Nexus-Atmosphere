@@ -1,5 +1,9 @@
 # Nexus Atmosphere changes
 
+## NX2
+
+Added package-backed USB reads and support for Unicode filenames. Updated sleep and wake handling, repeated USB launches and safe eject. Reporting remains enabled by default. The themed edition uses the standard boot path with Nexus artwork.
+
 ## NX1 safe eject and USB Content 1.3.3
 
 - Close a USB game on HOME, then use **Safely eject USB** in Nexus USB Content. Loader releases the temporary base archive used for title lookups and failed launches. Running games, open files and transfers still block removal.
