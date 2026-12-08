@@ -118,7 +118,8 @@ namespace ams::usb::package_ref {
     // the file table and candidate names, never NCA payloads during resolution.
     template<class Read>
     bool FindInPartition(Read &read, Range region, bool hfs, const Descriptor &d, Range *secure,
-                         std::uint64_t max_header = UINT64_MAX, Range *stored = nullptr) {
+                         std::uint64_t max_header = UINT64_MAX, Range *stored = nullptr,
+                         bool allow_trimmed_secure = false) {
         std::uint8_t header[16];
         if (region.size < sizeof(header) || !read(region.start, header, sizeof(header)) ||
             std::memcmp(header, hfs ? "HFS0" : "PFS0", 4)) return false;
@@ -135,8 +136,19 @@ namespace ams::usb::package_ref {
             if (!read(region.start + sizeof(header) + i*stride, block, n*stride)) return false;
             for (unsigned j=0; j<n; ++j) {
                 auto *e = block + j*stride;
-                const auto rel = Little(e,8), size = Little(e+8,8), str = Little(e+16,4);
-                if (rel > region.size-data || size > region.size-data-rel || str >= strings) return false;
+                const auto rel = Little(e,8), str = Little(e+16,4);
+                auto size = Little(e+8,8);
+                if (rel > region.size-data || str >= strings) return false;
+                const auto available = region.size-data-rel;
+                if (size > available) {
+                    // Some trimmed cards count a final padding sector in the outer secure
+                    // partition. The card endpoint and every nested payload must still fit.
+                    char part[7];
+                    if (!secure || !allow_trimmed_secure || size % 512 || size-available != 512 ||
+                        strings-str < sizeof(part) || !read(region.start+names+str,part,sizeof(part)) ||
+                        std::memcmp(part,"secure",sizeof(part))) return false;
+                    size = available;
+                }
                 const auto at = region.start + data + rel;
                 if (!secure && at != d.offset) {
                     // Until the directory supplies a compressed member's actual
@@ -179,8 +191,11 @@ namespace ams::usb::package_ref {
             if (std::memcmp(header,"HEAD",4)) continue;
             const auto root = Little(header+0x30,8), table_bytes = Little(header+0x38,8);
             if (root < 0x200 || root > d.package_size-prefix || table_bytes > d.package_size-prefix-root) return false;
+            const auto card_bytes = d.package_size-prefix;
+            const bool trimmed = EqualAscii(ext,".xci",4) && card_bytes % 512 == 0 &&
+                                 Little(header+0x18,8) == card_bytes/512-1;
             Range secure{};
-            return FindInPartition(read, {prefix+root,d.package_size-prefix-root}, true, d, &secure, table_bytes) &&
+            return FindInPartition(read, {prefix+root,card_bytes-root}, true, d, &secure, table_bytes, nullptr, trimmed) &&
                    FindInPartition(read, secure, true, d, nullptr, UINT64_MAX, stored);
         }
         return false;

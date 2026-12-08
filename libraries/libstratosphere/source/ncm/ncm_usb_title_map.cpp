@@ -806,6 +806,11 @@ Result ResolveUsbContentProgramId(ProgramId *out_program_id, const ContentId &co
 
     ProgramId resolved_program_id{};
     bool found = false;
+    bool shared = false;
+    bool have_base = false;
+    u64 family = 0;
+    ContentId family_meta = InvalidContentId;
+    bool first_is_program = false;
     for (u32 i = 0; i < g_program_id_content_cache_count; ++i) {
         const auto &content_entry = g_program_id_content_cache[i];
         if (content_entry.meta_content_id != content_id && content_entry.control_content_id != content_id &&
@@ -829,12 +834,26 @@ Result ResolveUsbContentProgramId(ProgramId *out_program_id, const ContentId &co
          * is also the NCA ProgramId for an ordinary installed title. */
         const ProgramId candidate{title_entry->alias_program_id != 0 ? title_entry->alias_program_id : title_entry->program_id};
         R_UNLESS(candidate.value != 0, ncm::ResultContentNotFound());
-        R_UNLESS(!found || candidate == resolved_program_id, ncm::ResultContentNotFound());
-        resolved_program_id = candidate;
+        const u64 owner = title_entry->program_id & ~u64{0xff};
+        const bool is_base = title_entry->program_id == owner;
+        if (!found) {
+            family = owner;
+            family_meta = content_entry.meta_content_id;
+            first_is_program = content_entry.program_content_id == content_id;
+            resolved_program_id = candidate;
+        } else if (candidate != resolved_program_id || shared) {
+            // Only a collection's common Meta or Control may have more than one owner.
+            R_UNLESS(!first_is_program && content_entry.program_content_id != content_id &&
+                     family == owner && family_meta != InvalidContentId && content_entry.meta_content_id == family_meta,
+                     ncm::ResultContentNotFound());
+            shared = true;
+            if (is_base) resolved_program_id = candidate;
+        }
+        have_base |= is_base;
         found = true;
     }
 
-    R_UNLESS(found, ncm::ResultContentNotFound());
+    R_UNLESS(found && (!shared || have_base), ncm::ResultContentNotFound());
     *out_program_id = resolved_program_id;
     R_SUCCEED();
 }
@@ -848,6 +867,25 @@ Result UnregisterUsbTitle(ProgramId program_id) {
     UsbMapWriteLease lease;
     R_TRY(lease.Open(TitleMapMountName));
 
+    // Use the parent's saved metadata identity to retire its own child rows.
+    // A neighbouring application with different metadata keeps its route.
+    auto &contents = g_title_content_map_scratch;
+    u32 content_count = 0;
+    R_UNLESS(ReadTitleContentMap(contents, &content_count, true), ncm::ResultInvalidOperation());
+    ContentId family_meta = InvalidContentId;
+    for (u32 i = 0; i < content_count; ++i)
+        if (contents[i].program_id == program_id.value) family_meta = contents[i].meta_content_id;
+    std::array<bool, 256> members{};
+    members[program_id.value & 255] = true;
+    if ((program_id.value & 255) == 0 && family_meta != InvalidContentId) {
+        for (u32 i = 0; i < content_count; ++i)
+            if ((contents[i].program_id & ~u64{255}) == program_id.value && contents[i].meta_content_id == family_meta)
+                members[contents[i].program_id & 255] = true;
+    }
+    const auto retiring = [&](u64 id) {
+        return (id & ~u64{255}) == (program_id.value & ~u64{255}) && members[id & 255];
+    };
+
     {
         auto &entries = g_title_map_scratch;
         u32 count = 0;
@@ -857,12 +895,12 @@ Result UnregisterUsbTitle(ProgramId program_id) {
             bool changed = false;
             for (u32 i = 0; i < count; i++) {
                 auto entry = entries[i];
-                if (entry.program_id == program_id.value) {
+                if (retiring(entry.program_id)) {
                     /* This title is now stock-backed; remove its USB row. */
                     changed = true;
                     continue;
                 }
-                if (entry.alias_program_id == program_id.value) {
+                if (entry.alias_program_id != 0 && retiring(entry.alias_program_id)) {
                     /* A real installed SD title owns this opaque ID now.
                      * Clear only the stale alias while retaining the
                      * canonical USB application's own mapping. */
@@ -880,13 +918,12 @@ Result UnregisterUsbTitle(ProgramId program_id) {
     }
 
     {
-        auto &entries = g_title_content_map_scratch;
-        u32 count = 0;
-        R_UNLESS(ReadTitleContentMap(entries, std::addressof(count), true), ncm::ResultInvalidOperation());
+        auto &entries = contents;
+        const u32 count = content_count;
         {
             u32 write_count = 0;
             for (u32 i = 0; i < count; i++) {
-                if (entries[i].program_id != program_id.value) {
+                if (!retiring(entries[i].program_id)) {
                     entries[write_count++] = entries[i];
                 }
             }

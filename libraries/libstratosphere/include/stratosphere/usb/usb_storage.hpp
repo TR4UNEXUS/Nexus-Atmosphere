@@ -19,6 +19,7 @@
 #define AMS_STRATOSPHERE_USB_STORAGE_HPP
 
 #include <vapours.hpp>
+#include <stratosphere/usb/usb_package_reference.hpp>
 #include <stratosphere/usb/usb_game_read_cache.hpp>
 #include <stratosphere/os/os_sdk_mutex.hpp>
 #include <stratosphere/os/os_sdk_condition_variable.hpp>
@@ -175,6 +176,27 @@ namespace ams::usb::storage {
             Result ReadDirectory(const char *path, volume::DirectoryEntryInfo *out, size_t max_entries, size_t skip_entries, bool include_directories, bool include_files, size_t *out_count);
             Result GetFileInfoAtGeneration(const char *path, volume::FileInfo *out, u64 media_generation);
             Result InvalidateReadCacheAtGeneration(u64 media_generation);
+            Result GetRegisteredPackagePath(const char* path, char* out, size_t capacity, u64 generation) {
+                u8 id[16]{};
+                R_UNLESS(out && capacity==256 && package_ref::RegisteredId(path,id), usb::ResultInvalidParameter());
+                std::memset(out,0,capacity);
+                R_TRY(BeginSystemOperation());
+                ON_SCOPE_EXIT { EndSystemOperation(); };
+                std::scoped_lock lk(m_volume_mutex);
+                R_TRY(CheckMediaGenerationLocked(generation));
+                volume::FileInfo info{};
+                R_TRY(GetRawInfoLocked(path,&info));
+                R_UNLESS(!info.directory,usb::ResultInvalidParameter());
+                R_SUCCEED_IF(info.size!=sizeof(package_ref::Descriptor));
+                package_ref::Descriptor ref{};
+                size_t n{};
+                R_TRY(ReadRawLocked(path,0,&ref,sizeof(ref),&n));
+                R_UNLESS(n==sizeof(ref) && package_ref::ValidDescriptor(ref,id),usb::ResultInvalidParameter());
+                const auto length=std::strlen(ref.path);
+                R_UNLESS(length<capacity,usb::ResultInvalidParameter());
+                std::memcpy(out,ref.path,length);
+                R_SUCCEED();
+            }
             Result PreviewPackageAtGeneration(const package_ref::Descriptor &descriptor, u64 offset, void *out, size_t size, size_t *out_read, u64 generation);
             Result ReadFileAtGeneration(const char *path, u64 offset, void *buffer, size_t size, size_t *out_read, u64 media_generation, bool use_game_cache = false);
             Result ReadDirectoryAtGeneration(const char *path, volume::DirectoryEntryInfo *out, size_t max_entries, size_t skip_entries, bool include_directories, bool include_files, size_t *out_count, u64 media_generation);

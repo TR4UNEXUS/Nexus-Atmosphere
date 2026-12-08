@@ -1,14 +1,18 @@
 # Nexus Atmosphere
 
-The complete firmware source for **Nexus Atmosphere 1.12.2 NX2**, including USB storage, game-content routing, the content database and the independent Nexus Loader. This is the source for the NX2 HATS packs, with Switch system version **23.5.0** support.
+The complete firmware source for **Nexus Atmosphere 1.12.2 NX4**, including USB storage, game-content routing, the content database and the independent Nexus Loader. This is the source for the NX4 HATS packs, with Switch system version **23.5.0** support.
 
 ## What's changed
+
+NX4 supports Direct Play over SMB and NFS. The game stays on the server. Its HOME link can live on microSD or USB. Use a stable server IP address and start either CFW entry from Hekate Launch. The network reader retries temporary connection failures during launch.
+
+See [Network reader](companions/network-direct-play-reader) for its build instructions.
 
 NX2 reads UTF-8 game paths, including accents and trademark symbols, and supports Direct Play USB game folders. The USB service is included in package3. The three packs ship the same USB Content overlay and CyberFoil Nexus.
 
 - Safe eject releases the temporary USB game archive after closing a title. USB Content 1.3.3 displays distinct notifications for connection, safe eject and unexpected removal. Wait for **Safe to unplug** before disconnecting the drive.
 
-- All three HATS editions identify as NX2. Manager reads the edition and sequence from the pack identity. Firmware crash reports display Nexus-NX2.
+- All three HATS editions identify as NX4. Manager reads the edition and sequence from the pack identity. Firmware crash reports display Nexus-NX4.
 
 - Preserve the successful same-drive sleep/resume path. After a failed wake, restart discovery only after FullAwake acknowledgement and quiescence, revoke old handles, and never replay uncertain writes.
 - Rebuild invalid console routing archives from validated current maps in one checked save transaction. Retain rejected bytes and propagate actual I/O errors.

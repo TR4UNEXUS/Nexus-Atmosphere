@@ -36,6 +36,7 @@
 #include "usb_reader_discovery.hpp"
 
 namespace ams::usb::storage {
+#include "usb_network_reader.inc"
 
     namespace {
 
@@ -99,6 +100,7 @@ namespace ams::usb::storage {
     }
 
     Result Service::GetRawInfoLocked(const char *path, volume::FileInfo *out) {
+        u8 key[32]; if(NetworkKey(path,key)) R_RETURN(NetworkInfo(key,out));
         if (m_writable_ready) R_RETURN(m_writable_volume.GetFileInfo(path, out));
         if (m_filesystem_type == FileSystemType::Fat32) R_RETURN(m_fat32_volume.GetFileInfo(path, out));
         if (m_filesystem_type == FileSystemType::ExFat) R_RETURN(m_exfat_volume.GetFileInfo(path, out));
@@ -106,6 +108,7 @@ namespace ams::usb::storage {
     }
 
     Result Service::ReadRawLocked(const char *path, u64 offset, void *buffer, size_t size, size_t *out) {
+        u8 key[32]; if(NetworkKey(path,key)) R_RETURN(NetworkRead(key,offset,buffer,size,out));
         if (m_writable_ready) R_RETURN(m_writable_volume.ReadFile(path, offset, buffer, size, out));
         if (m_filesystem_type == FileSystemType::Fat32) R_RETURN(m_fat32_volume.ReadFile(path, offset, buffer, size, out));
         if (m_filesystem_type == FileSystemType::ExFat) R_RETURN(m_exfat_volume.ReadFile(path, offset, buffer, size, out));
@@ -1063,7 +1066,7 @@ namespace ams::usb::storage {
         {
             pause_diagnostics::Scope volume_wait(pause_diagnostics::Stage::VolumeReadWait, size);
             startup_io_diagnostics::PhaseScope startup_lock_wait(NexusStartupIo_LockWait);
-            std::scoped_lock lk(m_volume_mutex);
+            std::unique_lock lk(m_volume_mutex);
             startup_lock_wait.Finish();
             volume_wait.Finish(ResultSuccess());
             R_TRY(this->CheckMediaGenerationLocked(media_generation));
@@ -1071,6 +1074,17 @@ namespace ams::usb::storage {
             bool handled;
             result = TranslateReadLocked(&path, &offset, &size, buffer, out_read, &handled);
             if (R_FAILED(result) || handled) { CompleteIoLocked(result); R_RETURN(result); }
+            u8 net_key[32];
+            if (NetworkKey(path,net_key)) {
+                lk.unlock();
+                size_t got{};
+                const auto network_result=NetworkRead(net_key,offset,buffer,size,&got);
+                lk.lock();
+                R_TRY(this->CheckMediaGenerationLocked(media_generation));
+                R_TRY(network_result);
+                *out_read=got;
+                R_SUCCEED();
+            }
             R_SUCCEED_IF(size == 0);
             if (use_game_cache && buffer && size && size<=game_read::Cache::ReadAheadBytes && m_writable_ready) {
                 if (!m_game_read_cache) m_game_read_cache=new (std::nothrow) game_read::Cache;
