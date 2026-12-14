@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "product": "Nexus HATS",
-  "sequence": 4,
-  "version": "NX4",
-  "atmosphere": "1.12.2",
-  "release_tag": "vNX4"
+  "sequence": 5,
+  "version": "NX5",
+  "atmosphere": "1.12.3",
+  "release_tag": "vNX5"
 }

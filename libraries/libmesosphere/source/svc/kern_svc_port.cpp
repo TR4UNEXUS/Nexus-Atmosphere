@@ -138,6 +138,9 @@ namespace ams::kern::svc {
             KClientSession *session;
             R_TRY(port->CreateSession(std::addressof(session)));
 
+            /* Connect the session. */
+            session->GetParent()->Connect();
+
             /* Register the session in the table, close the extra reference. */
             handle_table.Register(*out, session);
             session->Close();
