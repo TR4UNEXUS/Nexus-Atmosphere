@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stratosphere.hpp>
+#include <string_view>
 #include "ns_am_mitm_service.hpp"
 #include "badge_format.hpp"
 #include "ns_handoff_trace.hpp"
@@ -12,11 +13,136 @@ namespace {
     constinit os::SdkMutex g_badge_mutex;
     alignas(16) u8 g_badge_jpeg[nexus_badge::MaxJpeg];
 
+    // All override reads use the existing scratch space under g_badge_mutex.
+    u32 ReadOverride(ncm::ProgramId id, const char *name, size_t limit) {
+        char path[96];
+        util::SNPrintf(path, sizeof(path), "/atmosphere/contents/%016llx/%s",
+                       static_cast<unsigned long long>(id.value), name);
+        FsFile file{};
+        if (R_FAILED(mitm::fs::OpenSdFile(&file, path, FsOpenMode_Read))) {
+            return 0;
+        }
+        ON_SCOPE_EXIT { fsFileClose(&file); };
+
+        s64 length{};
+        if (R_FAILED(fsFileGetSize(&file, &length)) || length <= 0 ||
+            length > static_cast<s64>(limit) || length > static_cast<s64>(sizeof(g_badge_jpeg))) {
+            return 0;
+        }
+        const auto size = static_cast<u32>(length);
+        u64 read_size{};
+        if (R_FAILED(fsFileRead(&file, 0, g_badge_jpeg, size, FsReadOption_None, &read_size)) ||
+            read_size != size) {
+            return 0;
+        }
+        return size;
+    }
+
+    std::string_view TrimOverride(std::string_view s) {
+        constexpr auto Ws = " \t\r";
+        const auto start = s.find_first_not_of(Ws);
+        if (start == s.npos) return {};
+        return s.substr(start, s.find_last_not_of(Ws) - start + 1);
+    }
+
+    // Reject invalid UTF-8 and control characters. Never split a multi-byte character.
+    bool ValidOverride(std::string_view s, size_t capacity) {
+        if (s.empty() || s.size() >= capacity) return false;
+        for (size_t i = 0; i < s.size();) {
+            const auto first = static_cast<u8>(s[i++]);
+            if (first < 0x20 || first == 0x7f) return false;
+            if (first < 0x80) continue;
+            if (first < 0xc2 || first > 0xf4) return false;
+            const size_t count = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+            if (s.size() - i < count) return false;
+            const auto next = static_cast<u8>(s[i]);
+            if ((first == 0xe0 && next < 0xa0) || (first == 0xed && next >= 0xa0) ||
+                (first == 0xf0 && next < 0x90) || (first == 0xf4 && next >= 0x90)) return false;
+            for (size_t j = 0; j < count; ++j) {
+                if ((static_cast<u8>(s[i++]) & 0xc0) != 0x80) return false;
+            }
+        }
+        return true;
+    }
+
+    void ApplyMetadata(u8 *nacp, std::string_view ini) {
+        if (ini.find('\0') != ini.npos) return;
+        if (ini.starts_with("\xef\xbb\xbf")) ini.remove_prefix(3);
+
+        std::string_view name, author, version;
+        bool active = false, has_author = false;
+        while (!ini.empty()) {
+            const auto end = ini.find('\n');
+            const auto line = TrimOverride(ini.substr(0, end));
+            ini.remove_prefix(end == ini.npos ? ini.size() : end + 1);
+            if (line.empty() || line.front() == ';' || line.front() == '#') continue;
+            if (line.front() == '[') {
+                if (active) break;
+                active = line == "[override_nacp]";
+                continue;
+            }
+            const auto eq = line.find('=');
+            if (!active || eq == line.npos) continue;
+            const auto key = TrimOverride(line.substr(0, eq));
+            const auto value = TrimOverride(line.substr(eq + 1));
+            if (key == "name") name = value;
+            if (key == "author") {
+                has_author = true;
+                author = value;
+            }
+            if (key == "display_version") version = value;
+        }
+
+        // Match sys-icon's paired name/author update. A complete replacement
+        // defines all 16 classic entries, including for previously packed titles.
+        constexpr size_t Name = 0x200, Author = 0x100, Stride = Name + Author;
+        constexpr size_t TitleFormat = 0x3215, Version = 0x3060, VersionSize = 0x10;
+        static_assert(16 * Stride == 0x3000 && TitleFormat < nexus_badge::NacpSize);
+        static_assert(Version + VersionSize <= nexus_badge::NacpSize);
+        // An explicit empty author is allowed. A missing key leaves the pair alone.
+        if (nacp[TitleFormat] <= 1 && ValidOverride(name, Name) && has_author &&
+            (author.empty() || ValidOverride(author, Author))) {
+            std::memset(nacp, 0, 16 * Stride);
+            for (size_t i = 0; i < 16; ++i) {
+                std::memcpy(nacp + i * Stride, name.data(), name.size());
+                if (!author.empty()) {
+                    std::memcpy(nacp + i * Stride + Name, author.data(), author.size());
+                }
+            }
+            nacp[TitleFormat] = 0;
+        }
+        if (ValidOverride(version, VersionSize)) {
+            std::memset(nacp + Version, 0, VersionSize);
+            std::memcpy(nacp + Version, version.data(), version.size());
+        }
+    }
+
     u32 Apply(ncm::ProgramId client,ncm::ProgramId id,const sf::OutBuffer &buffer,u32 actual,u8 variant) {
         if(client!=ncm::SystemAppletId::Qlaunch || !nexus_badge::Title(id.value) || variant>1 ||
             !nexus_badge::Fits(actual,buffer.GetSize(),4))return actual;
         std::unique_lock lock(g_badge_mutex,std::try_to_lock);
         if(!lock.owns_lock())return actual;
+
+        // Consume views into the scratch buffer before reading either image.
+        auto *nacp = static_cast<u8 *>(buffer.GetPointer());
+        const u32 ini_size = ReadOverride(id, "config.ini", 1023);
+        if (ini_size != 0) {
+            ApplyMetadata(nacp, {reinterpret_cast<const char *>(g_badge_jpeg), ini_size});
+        }
+
+        const u32 custom = ReadOverride(id, variant == 0 ? "icon.jpg" : "icon174.jpg",
+                                        buffer.GetSize() - nexus_badge::NacpSize);
+        if (nexus_badge::Fits(actual, buffer.GetSize(), custom) &&
+            nexus_badge::Jpeg(g_badge_jpeg, custom, variant == 0 ? 256u : 174u)) {
+            auto *dst = nacp + nexus_badge::NacpSize;
+            const auto prior = actual - nexus_badge::NacpSize;
+            std::memcpy(dst, g_badge_jpeg, custom);
+            if (custom < prior) {
+                std::memset(dst + custom, 0, prior - custom);
+            }
+            return static_cast<u32>(nexus_badge::NacpSize + custom);
+        }
+
         char path[96];
         util::SNPrintf(path,sizeof(path),"/atmosphere/usb_badges/%016llx-%u.ubg",static_cast<unsigned long long>(id.value),variant);
         FsFile file{};
